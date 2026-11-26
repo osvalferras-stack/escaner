@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex">
+<title>Escáner de medidores</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f1626; color: #eef2fa; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  .visor { position: relative; height: 42vh; background: #000; flex: none; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  .guia { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: #ff4d4d; box-shadow: 0 0 8px #ff4d4d; }
+  #aviso { padding: 10px 16px; min-height: 46px; font-size: 16px; text-align: center; background: #18223a; flex: none; }
+  #aviso.ok { background: #14543f; }
+  #aviso.mal { background: #6b2b2b; }
+  ol { margin: 0; padding: 6px 16px; list-style: none; overflow-y: auto; flex: 1; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #26324f; font-size: 20px; }
+  li span:first-child { width: 36px; color: #8d9ab8; font-size: 15px; }
+  li span:nth-child(2) { flex: 1; font-variant-numeric: tabular-nums; }
+  li button { background: none; border: 0; color: #ff8a8a; font-size: 20px; padding: 4px 10px; }
+  #enviar { margin: 10px 16px 16px; padding: 14px; font-size: 18px; font-weight: 600; border: 0; border-radius: 10px; background: #2fb5a5; color: #06221e; flex: none; }
+  #enviar:disabled { background: #33405f; color: #8d9ab8; }
+</style>
+</head>
+<body>
+<div class="visor"><video id="video" playsinline muted></video><div class="guia"></div></div>
+<div id="aviso">Abriendo la cámara…</div>
+<ol id="lista"></ol>
+<button id="enviar" disabled>Enviar</button>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  var MAXIMO = 200, lista = [], ultimo = '', veces = 0;
+  var aviso = document.getElementById('aviso'), ol = document.getElementById('lista'), boton = document.getElementById('enviar');
+
+  function decir(texto, clase) { aviso.textContent = texto; aviso.className = clase || ''; }
+
+  // Del texto del codigo saca el numero de medidor (6 a 10 cifras, sin ceros de relleno). Devuelve '' si no sirve.
+  function numeroDe(texto) {
+    var s = String(texto).trim();
+    if (!/^\d+$/.test(s)) return '';
+    while (s.length > 7 && s.charAt(0) === '0') s = s.slice(1);
+    return /^\d{6,10}$/.test(s) ? s : '';
+  }
+
+  function pintar() {
+    ol.textContent = '';
+    for (var i = lista.length - 1; i >= 0; i--) {
+      var li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'), x = document.createElement('button');
+      a.textContent = (i + 1) + '.'; b.textContent = lista[i]; x.textContent = '✕'; x.setAttribute('aria-label', 'Quitar ' + lista[i]);
+      x.onclick = (function (k) { return function () { decir('Quitado ' + lista[k]); lista.splice(k, 1); ultimo = ''; veces = 0; pintar(); }; })(i);
+      li.appendChild(a); li.appendChild(b); li.appendChild(x); ol.appendChild(li);
+    }
+    boton.disabled = lista.length === 0;
+    boton.textContent = lista.length ? 'Enviar ' + lista.length + (lista.length === 1 ? ' medidor' : ' medidores') : 'Enviar';
+  }
+
+  // Se pide la misma lectura dos veces seguidas para no aceptar lecturas falsas
+  function leido(texto) {
+    if (texto === ultimo) veces++; else { ultimo = texto; veces = 1; }
+    if (veces !== 2) return;
+    var n = numeroDe(texto);
+    if (!n) { decir('Leí «' + texto + '», no parece un número de medidor', 'mal'); return; }
+    if (lista.indexOf(n) >= 0) { decir(n + ' ya está en la lista'); return; }
+    if (lista.length >= MAXIMO) { decir('Máximo ' + MAXIMO + ' medidores: toque Enviar', 'mal'); return; }
+    lista.push(n); pintar(); decir('✔ ' + n, 'ok');
+    if (tg && tg.enableClosingConfirmation) tg.enableClosingConfirmation();
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+    else if (navigator.vibrate) navigator.vibrate(80);
+  }
+
+  boton.onclick = function () {
+    if (!lista.length) return;
+    if (!tg || !tg.initDataUnsafe || !tg.sendData || tg.platform === 'unknown') { decir('Abra esta página desde el botón del bot de Telegram', 'mal'); return; }
+    if (tg.disableClosingConfirmation) tg.disableClosingConfirmation();
+    tg.sendData(JSON.stringify({ n: lista }));
+  };
+
+  if (!window.ZXing) { decir('No se pudo cargar el lector. Revise la conexión y vuelva a abrir.', 'mal'); return; }
+  var F = ZXing.BarcodeFormat, pistas = new Map();
+  pistas.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [F.CODE_128, F.CODE_39, F.CODE_93, F.ITF, F.CODABAR]);
+  pistas.set(ZXing.DecodeHintType.TRY_HARDER, true);
+  var lector = new ZXing.BrowserMultiFormatReader(pistas, 150);
+  window.escaner = { lector: lector, leido: leido, numeroDe: numeroDe, lista: lista };   // para las pruebas
+  lector.decodeFromConstraints(
+    { audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } },
+    'video', function (res) { if (res) leido(res.getText()); }
+  ).then(function () { decir('Ponga el código de barras sobre la línea roja'); })
+   .catch(function (e) { decir('No pude usar la cámara: dé permiso a Telegram y vuelva a abrir. (' + e.name + ')', 'mal'); });
+})();
+</script>
+</body>
+</html>
