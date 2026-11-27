@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="robots" content="noindex">
+<title>Escáner de medidores</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.8/dist/iife/reader/index.js" integrity="sha384-5RIOo+KHGCciHLyK41mpTcVp0C18hMI2pg8subfa+P/npp/ZgenAbs7XO2F3ssSW" crossorigin="anonymous"></script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0f1626; color: #eef2fa; font-family: system-ui, sans-serif; display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  .visor { position: relative; height: 42vh; background: #000; flex: none; }
+  video { width: 100%; height: 100%; object-fit: cover; }
+  .guia { position: absolute; left: 8%; right: 8%; top: 50%; height: 2px; background: #ff4d4d; box-shadow: 0 0 8px #ff4d4d; }
+  #aviso { padding: 10px 16px; min-height: 46px; font-size: 16px; text-align: center; background: #18223a; flex: none; }
+  #aviso.ok { background: #14543f; }
+  #aviso.mal { background: #6b2b2b; }
+  .manual { display: flex; gap: 8px; padding: 10px 16px 4px; flex: none; }
+  .manual input { flex: 1; min-width: 0; padding: 10px 12px; font-size: 18px; border: 1px solid #3a4a72; border-radius: 10px; background: #18223a; color: #eef2fa; }
+  .manual button { padding: 10px 16px; font-size: 16px; font-weight: 600; border: 0; border-radius: 10px; background: #3a4a72; color: #eef2fa; }
+  body.escribiendo .visor { height: 16vh; }
+  ol { margin: 0; padding: 6px 16px; list-style: none; overflow-y: auto; flex: 1; min-height: 0; }
+  li { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid #26324f; font-size: 20px; }
+  li span:first-child { width: 36px; color: #8d9ab8; font-size: 15px; }
+  li span:nth-child(2) { flex: 1; font-variant-numeric: tabular-nums; }
+  li button { background: none; border: 0; color: #ff8a8a; font-size: 20px; padding: 4px 10px; }
+  #enviar { margin: 10px 16px 16px; padding: 14px; font-size: 18px; font-weight: 600; border: 0; border-radius: 10px; background: #2fb5a5; color: #06221e; flex: none; }
+  #enviar:disabled { background: #33405f; color: #8d9ab8; }
+</style>
+</head>
+<body>
+<div class="visor"><video id="video" playsinline muted></video><div class="guia"></div></div>
+<div id="aviso">Abriendo la cámara…</div>
+<form class="manual" id="manual" novalidate>
+  <input id="numero" type="text" inputmode="numeric" autocomplete="off" maxlength="12" placeholder="Número a mano" aria-label="Número de medidor">
+  <button type="submit">Agregar</button>
+</form>
+<ol id="lista"></ol>
+<button id="enviar" disabled>Enviar</button>
+<script>
+(function () {
+  var tg = window.Telegram && window.Telegram.WebApp;
+  if (tg) { tg.ready(); tg.expand(); }
+  var MAXIMO = 200, lista = [], ultimo = '', veces = 0;
+  var aviso = document.getElementById('aviso'), ol = document.getElementById('lista'), boton = document.getElementById('enviar');
+
+  function decir(texto, clase) { aviso.textContent = texto; aviso.className = clase || ''; }
+
+  // Del texto del codigo saca el numero de medidor (6 a 10 cifras, sin ceros de relleno). Devuelve '' si no sirve.
+  function numeroDe(texto) {
+    var s = String(texto).trim();
+    if (!/^\d+$/.test(s)) return '';
+    while (s.length > 7 && s.charAt(0) === '0') s = s.slice(1);
+    return /^\d{6,10}$/.test(s) ? s : '';
+  }
+
+  function pintar() {
+    ol.textContent = '';
+    for (var i = lista.length - 1; i >= 0; i--) {
+      var li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span'), x = document.createElement('button');
+      a.textContent = (i + 1) + '.'; b.textContent = lista[i]; x.textContent = '✕'; x.setAttribute('aria-label', 'Quitar ' + lista[i]);
+      x.onclick = (function (k) { return function () { decir('Quitado ' + lista[k]); lista.splice(k, 1); ultimo = ''; veces = 0; pintar(); }; })(i);
+      li.appendChild(a); li.appendChild(b); li.appendChild(x); ol.appendChild(li);
+    }
+    boton.disabled = lista.length === 0;
+    boton.textContent = lista.length ? 'Enviar ' + lista.length + (lista.length === 1 ? ' medidor' : ' medidores') : 'Enviar';
+  }
+
+  // Se pide la misma lectura dos veces seguidas (o mas) para no aceptar lecturas falsas
+  function leido(texto, pedidas) {
+    if (texto === ultimo) veces++; else { ultimo = texto; veces = 1; }
+    if (veces !== (pedidas || 2)) return;
+    var n = numeroDe(texto);
+    if (!n) { decir('Leí «' + texto + '», no parece un número de medidor', 'mal'); return; }
+    agregar(n);
+  }
+
+  // Suma un numero (escaneado o escrito) a la lista; devuelve true si entro
+  function agregar(n) {
+    if (lista.indexOf(n) >= 0) { decir(n + ' ya está en la lista'); return false; }
+    if (lista.length >= MAXIMO) { decir('Máximo ' + MAXIMO + ' medidores: toque Enviar', 'mal'); return false; }
+    lista.push(n); pintar(); decir('✔ ' + n, 'ok');
+    if (tg && tg.enableClosingConfirmation) tg.enableClosingConfirmation();
+    if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred('success');
+    else if (navigator.vibrate) navigator.vibrate(80);
+    return true;
+  }
+
+  // Ingreso a mano, para cuando la camara no puede leer un codigo
+  var campo = document.getElementById('numero');
+  document.getElementById('manual').onsubmit = function (e) {
+    e.preventDefault();
+    var n = numeroDe(campo.value);
+    if (!n) { decir('Escriba solo el número del medidor (de 6 a 10 cifras)', 'mal'); return; }
+    if (agregar(n)) campo.value = '';
+  };
+  document.querySelector('#manual button').onmousedown = function (e) { e.preventDefault(); };   // el teclado sigue abierto
+  campo.onfocus = function () { document.body.classList.add('escribiendo'); };
+  // se espera un instante: si la pantalla se mueve antes, el toque no llega al boton
+  campo.onblur = function () { setTimeout(function () { if (document.activeElement !== campo) document.body.classList.remove('escribiendo'); }, 300); };
+
+  boton.onclick = function () {
+    if (campo.value.trim()) { decir('Hay un número escrito sin agregar: toque Agregar o bórrelo', 'mal'); return; }
+    if (!lista.length) return;
+    if (!tg || !tg.initDataUnsafe || !tg.sendData || tg.platform === 'unknown') { decir('Abra esta página desde el botón del bot de Telegram', 'mal'); return; }
+    if (tg.disableClosingConfirmation) tg.disableClosingConfirmation();
+    tg.sendData(JSON.stringify({ n: lista }));
+  };
+
+  var SIN_LECTOR = 'No se pudo cargar el lector. Revise la conexión y vuelva a abrir.';
+  window.escaner = { leido: leido, numeroDe: numeroDe, lista: lista };   // para las pruebas
+  if (!window.ZXingWASM) { decir(SIN_LECTOR, 'mal'); return; }
+
+  var video = document.getElementById('video'), lienzo = document.createElement('canvas');
+  var dibujo = lienzo.getContext('2d', { willReadFrequently: true }), fallos = 0;
+  var opciones = { formats: ['Code128', 'Code39', 'Code93', 'ITF', 'Codabar'], tryHarder: true, maxNumberOfSymbols: 4 };
+
+  // La franja del cuadro que se ve alrededor de la linea roja, a la resolucion de la camara
+  function franja() {
+    var vw = video.videoWidth, vh = video.videoHeight, bw = video.clientWidth || vw, bh = video.clientHeight || vh;
+    var escala = Math.max(bw / vw, bh / vh), w = Math.min(vw, Math.round(bw / escala)), h = Math.min(vh, Math.round(bh / escala * 0.5));
+    if (lienzo.width !== w || lienzo.height !== h) { lienzo.width = w; lienzo.height = h; }
+    dibujo.drawImage(video, Math.round((vw - w) / 2), Math.round((vh - h) / 2), w, h, 0, 0, w, h);
+    return dibujo.getImageData(0, 0, w, h);
+  }
+
+  // Si hay varios codigos a la vista, vale el que esta mas cerca del centro de la linea
+  function elegir(hallados, w, h) {
+    var mejor = null, menor = Infinity;
+    hallados.forEach(function (r) {
+      if (!numeroDe(r.text)) return;
+      var p = r.position, x = (p.topLeft.x + p.bottomRight.x) / 2 - w / 2, y = (p.topLeft.y + p.bottomRight.y) / 2 - h / 2;
+      if (x * x + y * y < menor) { menor = x * x + y * y; mejor = r; }
+    });
+    return mejor || hallados[0];
+  }
+
+  function mirar() {
+    if (video.readyState < 2 || !video.videoWidth) { setTimeout(mirar, 200); return; }
+    var cuadro;
+    new Promise(function (si) { cuadro = franja(); si(ZXingWASM.readBarcodes(cuadro, opciones)); })
+      .then(function (hallados) {
+        fallos = 0;
+        if (!hallados.length) return;
+        var r = elegir(hallados, cuadro.width, cuadro.height);
+        leido(r.text, /^(ITF|Codabar)/.test(r.format) ? 3 : 2);   // esos dos se confunden mas
+      })
+      .catch(function () { if (++fallos === 10) decir(SIN_LECTOR, 'mal'); })
+      .then(function () { setTimeout(mirar, 120); });
+  }
+
+  var sinCamara = function (e) { decir('No pude usar la cámara: dé permiso a Telegram y vuelva a abrir. (' + e.name + ')', 'mal'); };
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { sinCamara({ name: 'sin cámara' }); return; }
+  navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } })
+    .then(function (flujo) {
+      var pista = flujo.getVideoTracks()[0], puede = pista && pista.getCapabilities ? pista.getCapabilities() : {};
+      if (puede.focusMode && puede.focusMode.indexOf('continuous') >= 0) pista.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(function () {});
+      video.srcObject = flujo;
+      return video.play();
+    })
+    .then(function () {
+      decir('Abriendo el lector…');
+      return ZXingWASM.prepareZXingModule({ fireImmediately: true }).then(
+        function () { decir('Ponga el código de barras sobre la línea roja'); mirar(); },
+        function () { decir(SIN_LECTOR, 'mal'); });
+    })
+    .catch(sinCamara);
+})();
+</script>
+</body>
+</html>
